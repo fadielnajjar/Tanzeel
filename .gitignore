@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 state/
 .worktrees/
+.DS_Store
