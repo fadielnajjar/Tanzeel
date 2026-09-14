@@ -6,7 +6,14 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 
-from queue_state import QUEUE_STATE_PATH, default_queue, load_queue, new_queue_item, save_queue
+from queue_state import (
+    QUEUE_STATE_PATH,
+    default_queue,
+    has_unfinished,
+    load_queue,
+    new_queue_item,
+    save_queue,
+)
 from subtitle_engine import OUTPUT_DIR, find_yt_dlp, run_queue
 
 LANGUAGES = [
@@ -202,10 +209,25 @@ class App:
             )
         self.refresh_buttons()
 
+    def maybe_prompt_resume(self):
+        if not has_unfinished(self.queue):
+            return
+        unfinished = [i for i in self.queue["items"] if i["status"] != "done"]
+        resume = messagebox.askyesno(
+            "Resume queue?",
+            f"Resume previous queue of {len(unfinished)} playlist(s)?",
+        )
+        if resume:
+            self.start_queue()
+        else:
+            self.queue = default_queue()
+            save_queue(QUEUE_STATE_PATH, self.queue)
+            self.refresh_queue_view()
+
 
 if __name__ == "__main__":
     root = tk.Tk()
-    App(root)
+    app = App(root)
 
     def _activate_and_redraw():
         # Launching from a .command/Terminal script often leaves the Tk
@@ -222,4 +244,5 @@ if __name__ == "__main__":
         root.geometry(f"{w}x{h}")
 
     root.after(50, _activate_and_redraw)
+    root.after(300, app.maybe_prompt_resume)
     root.mainloop()
