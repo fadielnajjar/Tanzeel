@@ -5,6 +5,7 @@ desktop GUI app and the Chrome-extension native messaging host."""
 import os
 import re
 import shutil
+import socket
 import subprocess
 
 OUTPUT_DIR = os.path.expanduser("~/Downloads/Subtitles")
@@ -20,6 +21,16 @@ def find_yt_dlp():
     if os.path.isfile(YT_DLP_FALLBACK) and os.access(YT_DLP_FALLBACK, os.X_OK):
         return YT_DLP_FALLBACK
     return None
+
+
+def is_online(timeout=3):
+    """Cheap connectivity probe: True if we can open a TCP connection to
+    a well-known, highly-available host."""
+    try:
+        socket.create_connection(("8.8.8.8", 53), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
 
 
 def vtt_to_text(vtt_path):
