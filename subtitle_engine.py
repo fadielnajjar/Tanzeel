@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Shared playlist-subtitle download/convert logic, used by both the
+desktop GUI app and the Chrome-extension native messaging host."""
+
+import os
+import re
+import shutil
+import subprocess
+
+OUTPUT_DIR = os.path.expanduser("~/Downloads/Subtitles")
+YT_DLP_FALLBACK = os.path.expanduser("~/.local/bin/yt-dlp")
+
+TAG_RE = re.compile(r"<[^>]+>")
+
+
+def find_yt_dlp():
+    found = shutil.which("yt-dlp")
+    if found:
+        return found
+    if os.path.isfile(YT_DLP_FALLBACK) and os.access(YT_DLP_FALLBACK, os.X_OK):
+        return YT_DLP_FALLBACK
+    return None
+
+
+def vtt_to_text(vtt_path):
+    """Strip a .vtt subtitle file down to plain, continuous words.
+
+    YouTube's auto-captions scroll two lines at a time, re-showing the
+    previous line as context before a new one appears below it - so the
+    raw file repeats most lines. This keeps only genuinely new lines
+    and drops all timing/formatting markup.
+    """
+    with open(vtt_path, "r", encoding="utf-8", errors="ignore") as f:
+        raw_lines = f.read().splitlines()
+
+    lines = []
+    for raw in raw_lines:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("WEBVTT") or stripped.startswith("Kind:") \
+                or stripped.startswith("Language:"):
+            continue
+        if "-->" in stripped or stripped.isdigit():
+            continue
+        cleaned = TAG_RE.sub("", stripped).strip()
+        if cleaned:
+            lines.append(cleaned)
+
+    words = []
+    last_line = None
+    for line in lines:
+        if line == last_line:
+            continue
+        words.append(line)
+        last_line = line
+
+    return re.sub(r"\s+", " ", " ".join(words)).strip()
+
+
+def convert_vtt_files(root_folder):
+    """Replace every .vtt under root_folder with a plain-text .txt
+    (same name, just the words). Returns how many were converted."""
+    converted = 0
+    for dirpath, _, filenames in os.walk(root_folder):
+        for name in filenames:
+            if not name.endswith(".vtt"):
+                continue
+            vtt_path = os.path.join(dirpath, name)
+            txt_path = vtt_path[: -len(".vtt")] + ".txt"
+            try:
+                if not os.path.exists(txt_path):
+                    text = vtt_to_text(vtt_path)
+                    with open(txt_path, "w", encoding="utf-8") as f:
+                        f.write(text + "\n")
+                    converted += 1
+                os.remove(vtt_path)
+            except OSError:
+                pass
+    return converted
+
+
+def _run_one(cmd, log):
+    process = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    for line in process.stdout:
+        log(line.rstrip())
+    return process.wait()
+
+
+def download_playlist(url, fallback_langs, log):
+    """Run the full pipeline for one playlist/video URL: real subtitles
+    first, auto-caption fallback second, then convert everything to
+    plain text. `log(line)` is called for each line of progress output.
+    Returns (returncode, converted_count)."""
+    yt_dlp = find_yt_dlp()
+    if not yt_dlp:
+        log("Error: yt-dlp not found. Install it with: brew install yt-dlp")
+        return 1, 0
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    out_template = os.path.join(OUTPUT_DIR, "%(playlist_title)s/%(title)s.%(ext)s")
+
+    # Pass 1: real subtitles in every language actually uploaded.
+    # "all" is safe here since manual-subtitle counts per video are small.
+    manual_cmd = [
+        yt_dlp,
+        "--sub-langs", "all",
+        "--write-subs",
+        "--skip-download",
+        "-o", out_template,
+        url,
+    ]
+    try:
+        log("=== Fetching real subtitles ===")
+        returncode = _run_one(manual_cmd, log)
+
+        # Pass 2: auto-generated captions, only in the chosen fallback
+        # language(s) - YouTube exposes ~100 auto-translated language
+        # options for every video, and requesting "all" of them gets
+        # rate-limited instantly. Videos that already got a real
+        # subtitle in pass 1 are left untouched (yt-dlp won't overwrite
+        # an existing file).
+        log(f"=== Fetching auto-generated captions as fallback ({fallback_langs}) ===")
+        auto_cmd = [
+            yt_dlp,
+            "--sub-langs", fallback_langs,
+            "--write-auto-subs",
+            "--skip-download",
+            "-o", out_template,
+            url,
+        ]
+        auto_returncode = _run_one(auto_cmd, log)
+        returncode = returncode or auto_returncode
+
+        log("=== Converting to plain text ===")
+        converted = convert_vtt_files(OUTPUT_DIR)
+        log(f"Converted {converted} file(s) to plain .txt")
+    except Exception as exc:
+        log(f"Error: {exc}")
+        return 1, 0
+
+    return returncode, converted
