@@ -180,5 +180,104 @@ class TestDownloadPlaylist(unittest.TestCase):
         self.assertEqual(converted, 0)
 
 
+from queue_state import default_queue, load_queue, new_queue_item
+
+
+class TestRunQueue(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state_path = os.path.join(self.tmp.name, "queue.json")
+
+    def test_processes_items_in_order_and_marks_done(self):
+        queue = default_queue()
+        queue["items"] = [
+            new_queue_item("https://example.com/p1"),
+            new_queue_item("https://example.com/p2"),
+        ]
+        seen_urls = []
+
+        def fake_download(url, fallback_langs, log, stop_event=None):
+            seen_urls.append(url)
+            return "done", 0, 1
+
+        updates = []
+        with patch("subtitle_engine.download_playlist", side_effect=fake_download):
+            subtitle_engine.run_queue(
+                queue, lambda line: None, threading.Event(), updates.append,
+                self.state_path,
+            )
+
+        self.assertEqual(
+            seen_urls, ["https://example.com/p1", "https://example.com/p2"]
+        )
+        self.assertTrue(all(i["status"] == "done" for i in queue["items"]))
+        self.assertEqual(queue["queue_status"], "idle")
+
+        reloaded = load_queue(self.state_path)
+        self.assertEqual(reloaded["items"][0]["status"], "done")
+
+    def test_skips_already_done_items(self):
+        queue = default_queue()
+        done_item = new_queue_item("https://example.com/p1")
+        done_item["status"] = "done"
+        queue["items"] = [done_item, new_queue_item("https://example.com/p2")]
+        seen_urls = []
+
+        def fake_download(url, fallback_langs, log, stop_event=None):
+            seen_urls.append(url)
+            return "done", 0, 1
+
+        with patch("subtitle_engine.download_playlist", side_effect=fake_download):
+            subtitle_engine.run_queue(
+                queue, lambda line: None, threading.Event(), lambda item: None,
+                self.state_path,
+            )
+
+        self.assertEqual(seen_urls, ["https://example.com/p2"])
+
+    def test_error_in_one_item_does_not_stop_the_rest(self):
+        queue = default_queue()
+        queue["items"] = [
+            new_queue_item("https://example.com/bad"),
+            new_queue_item("https://example.com/p2"),
+        ]
+
+        def fake_download(url, fallback_langs, log, stop_event=None):
+            if "bad" in url:
+                return "done", 1, 0
+            return "done", 0, 1
+
+        with patch("subtitle_engine.download_playlist", side_effect=fake_download):
+            subtitle_engine.run_queue(
+                queue, lambda line: None, threading.Event(), lambda item: None,
+                self.state_path,
+            )
+
+        self.assertEqual(queue["items"][0]["status"], "error")
+        self.assertEqual(queue["items"][1]["status"], "done")
+
+    def test_stop_event_halts_queue_without_marking_remaining(self):
+        queue = default_queue()
+        queue["items"] = [
+            new_queue_item("https://example.com/p1"),
+            new_queue_item("https://example.com/p2"),
+        ]
+        stop_event = threading.Event()
+
+        def fake_download(url, fallback_langs, log, stop_event=None):
+            return "stopped", 1, 0
+
+        with patch("subtitle_engine.download_playlist", side_effect=fake_download):
+            subtitle_engine.run_queue(
+                queue, lambda line: None, stop_event, lambda item: None,
+                self.state_path,
+            )
+
+        self.assertEqual(queue["queue_status"], "stopped")
+        self.assertEqual(queue["items"][0]["status"], "pending")
+        self.assertEqual(queue["items"][1]["status"], "pending")
+
+
 if __name__ == "__main__":
     unittest.main()

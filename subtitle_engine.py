@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from queue_state import STATE_DIR
+from queue_state import STATE_DIR, save_queue
 
 ARCHIVE_DIR = os.path.join(STATE_DIR, "archives")
 OUTPUT_DIR = os.path.expanduser("~/Downloads/Subtitles")
@@ -240,3 +240,56 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
     except Exception as exc:
         log(f"Error: {exc}")
         return "error", 1, 0
+
+
+def run_queue(queue, log, stop_event, on_item_update, state_path):
+    """Process queue["items"] in order, skipping ones already "done".
+    Mutates `queue` in place and persists it to state_path after every
+    status change; calls on_item_update(item) on every change so a
+    caller (e.g. a GUI) can reflect live progress.
+
+    Stops without touching any remaining items as soon as an item's
+    download reports status "stopped" (see download_playlist).
+    queue["queue_status"] ends as "stopped" in that case, or "idle" once
+    every item has been processed."""
+    queue["queue_status"] = "running"
+    save_queue(state_path, queue)
+
+    total = len(queue["items"])
+    for index, item in enumerate(queue["items"]):
+        if item["status"] == "done":
+            continue
+        if stop_event is not None and stop_event.is_set():
+            queue["queue_status"] = "stopped"
+            save_queue(state_path, queue)
+            return
+
+        queue["current_index"] = index
+        item["status"] = "running"
+        item["error"] = None
+        save_queue(state_path, queue)
+        on_item_update(item)
+
+        def item_log(line, index=index, total=total):
+            log(f"[{index + 1}/{total}] {line}")
+
+        status, returncode, _converted = download_playlist(
+            item["url"], queue["fallback_lang"], item_log, stop_event
+        )
+
+        if status == "stopped":
+            item["status"] = "pending"
+            queue["queue_status"] = "stopped"
+            save_queue(state_path, queue)
+            on_item_update(item)
+            return
+
+        item["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        item["status"] = "done" if status == "done" and returncode == 0 else "error"
+        if item["status"] == "error":
+            item["error"] = "yt-dlp exited with an error - see log above."
+        save_queue(state_path, queue)
+        on_item_update(item)
+
+    queue["queue_status"] = "idle"
+    save_queue(state_path, queue)
