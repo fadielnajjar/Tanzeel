@@ -52,6 +52,11 @@ class App:
         self.add_text = tk.Text(root, height=4)
         self.add_text.pack(fill="x", padx=12)
 
+        self.add_text_menu = tk.Menu(root, tearoff=0)
+        self.add_text_menu.add_command(label="Paste", command=self.paste_into_add_text)
+        self.add_text.bind("<Button-2>", self.show_add_text_menu)
+        self.add_text.bind("<Button-3>", self.show_add_text_menu)
+
         self.add_btn = tk.Button(root, text="Add to Queue", command=self.add_to_queue)
         self.add_btn.pack(pady=(4, 8))
 
@@ -89,6 +94,15 @@ class App:
         self.queue_tree.column("status", width=110, anchor="center")
         self.queue_tree.pack(fill="x", padx=12)
 
+        self.queue_menu = tk.Menu(root, tearoff=0)
+        self.queue_menu.add_command(
+            label="Remove from Queue", command=self.remove_selected_items
+        )
+        self.queue_tree.bind("<Button-2>", self.show_queue_menu)
+        self.queue_tree.bind("<Button-3>", self.show_queue_menu)
+        self.queue_tree.bind("<Delete>", self.remove_selected_items)
+        self.queue_tree.bind("<BackSpace>", self.remove_selected_items)
+
         btn_frame = tk.Frame(root)
         btn_frame.pack(pady=8)
         self.start_btn = tk.Button(
@@ -120,6 +134,39 @@ class App:
         self.log.insert("end", text + "\n")
         self.log.see("end")
         self.log.configure(state="disabled")
+
+    def show_add_text_menu(self, event):
+        self.add_text_menu.tk_popup(event.x_root, event.y_root)
+        return "break"
+
+    def paste_into_add_text(self):
+        try:
+            clip = self.root.clipboard_get()
+        except tk.TclError:
+            return
+        self.add_text.insert(tk.INSERT, clip)
+
+    def show_queue_menu(self, event):
+        if self.running:
+            return "break"
+        row_id = self.queue_tree.identify_row(event.y)
+        if row_id and row_id not in self.queue_tree.selection():
+            self.queue_tree.selection_set(row_id)
+        if self.queue_tree.selection():
+            self.queue_menu.tk_popup(event.x_root, event.y_root)
+        return "break"
+
+    def remove_selected_items(self, event=None):
+        if self.running:
+            return
+        selected_ids = set(self.queue_tree.selection())
+        if not selected_ids:
+            return
+        self.queue["items"] = [
+            item for item in self.queue["items"] if item["id"] not in selected_ids
+        ]
+        save_queue(QUEUE_STATE_PATH, self.queue)
+        self.refresh_queue_view()
 
     def refresh_queue_view(self):
         for row in self.queue_tree.get_children():
