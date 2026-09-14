@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -56,6 +57,44 @@ class TestLoadSaveQueue(unittest.TestCase):
             path = os.path.join(tmp, "a", "b", "c", "queue.json")
             save_queue(path, default_queue())
             self.assertTrue(os.path.exists(path))
+
+    def test_concurrent_saves_do_not_raise_and_leave_valid_json(self):
+        # Reproduces the reviewer's stress scenario at a smaller, fast
+        # scale: many threads hammering save_queue against the same
+        # path used to race on a shared ".tmp" filename and raise
+        # FileNotFoundError out of the worker thread.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "state", "queue.json")
+            num_threads = 8
+            saves_per_thread = 50
+            errors = []
+
+            def worker(n):
+                try:
+                    for i in range(saves_per_thread):
+                        queue = default_queue(fallback_lang="en")
+                        queue["items"].append(
+                            new_queue_item(f"https://example.com/t{n}-{i}")
+                        )
+                        save_queue(path, queue)
+                except Exception as exc:  # noqa: BLE001 - want to catch anything
+                    errors.append(exc)
+
+            threads = [
+                threading.Thread(target=worker, args=(n,)) for n in range(num_threads)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30)
+
+            self.assertEqual(
+                errors, [], f"save_queue raised in a worker thread: {errors!r}"
+            )
+            # The final file must still be valid, loadable JSON.
+            loaded = load_queue(path)
+            self.assertIn("items", loaded)
+            self.assertEqual(len(loaded["items"]), 1)
 
 
 class TestHasUnfinished(unittest.TestCase):

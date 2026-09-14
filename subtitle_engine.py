@@ -31,22 +31,32 @@ def find_yt_dlp():
 
 def is_online(timeout=3):
     """Cheap connectivity probe: True if we can open a TCP connection to
-    a well-known, highly-available host."""
-    try:
-        socket.create_connection(("8.8.8.8", 53), timeout=timeout).close()
-        return True
-    except OSError:
-        return False
+    a well-known, highly-available host. Tries a second host before
+    giving up, since some networks block one of these outright even
+    when the real internet is fine."""
+    for host, port in (("8.8.8.8", 53), ("1.1.1.1", 53)):
+        try:
+            socket.create_connection((host, port), timeout=timeout).close()
+            return True
+        except OSError:
+            continue
+    return False
 
 
-def _archive_paths(url):
+def _archive_paths(url, fallback_langs):
     """Per-URL --download-archive file paths, one for each pass, so a
     resumed run can skip videos it already fully processed - even ones
-    that turned out to have no subtitles at all."""
+    that turned out to have no subtitles at all.
+
+    The auto-caption pass's archive is also keyed by fallback_langs:
+    pass 1 (manual subtitles, always --sub-langs all) is
+    language-independent, but pass 2 depends on which fallback
+    language was requested, so re-running with a different language
+    must not be skipped as "already done"."""
     key = hashlib.md5(url.encode("utf-8")).hexdigest()
     os.makedirs(ARCHIVE_DIR, exist_ok=True)
     manual = os.path.join(ARCHIVE_DIR, f"{key}_manual.txt")
-    auto = os.path.join(ARCHIVE_DIR, f"{key}_auto.txt")
+    auto = os.path.join(ARCHIVE_DIR, f"{key}_auto_{fallback_langs}.txt")
     return manual, auto
 
 
@@ -123,15 +133,20 @@ def _run_interruptible(cmd, log, stop_event, poll_interval=2):
     interrupted = {"reason": None}
 
     def watchdog():
+        consecutive_offline = 0
         while process.poll() is None:
             if stop_event is not None and stop_event.is_set():
                 interrupted["reason"] = "stopped"
                 process.terminate()
                 return
             if not is_online():
-                interrupted["reason"] = "offline"
-                process.terminate()
-                return
+                consecutive_offline += 1
+                if consecutive_offline >= 2:
+                    interrupted["reason"] = "offline"
+                    process.terminate()
+                    return
+            else:
+                consecutive_offline = 0
             time.sleep(poll_interval)
 
     watcher = threading.Thread(target=watchdog, daemon=True)
@@ -156,7 +171,7 @@ def _run_interruptible(cmd, log, stop_event, poll_interval=2):
 
 
 def download_playlist(url, fallback_langs, log, stop_event=None,
-                       run_fn=_run_interruptible):
+                       run_fn=_run_interruptible, max_offline_wait=None):
     """Run the full pipeline for one playlist/video URL: real subtitles
     first, auto-caption fallback second, then convert everything to
     plain text. `log(line)` is called for each line of progress output.
@@ -176,7 +191,7 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
     try:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         out_template = os.path.join(OUTPUT_DIR, "%(playlist_title)s/%(title)s.%(ext)s")
-        manual_archive, auto_archive = _archive_paths(url)
+        manual_archive, auto_archive = _archive_paths(url, fallback_langs)
 
         def run_pass(cmd, description):
             log(description)
@@ -187,12 +202,21 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
                 if result == "stopped":
                     return None
                 log("=== Connection lost - waiting to reconnect... ===")
+                offline_since = time.time()
                 while True:
                     if stop_event is not None and stop_event.is_set():
                         return None
                     if is_online():
                         log("=== Back online, resuming... ===")
                         break
+                    if max_offline_wait is not None and (
+                        time.time() - offline_since
+                    ) > max_offline_wait:
+                        log(
+                            "=== Gave up waiting for connectivity after "
+                            f"{max_offline_wait}s ==="
+                        )
+                        return "timeout"
                     time.sleep(5)
 
         # Pass 1: real subtitles in every language actually uploaded.
@@ -210,6 +234,8 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
         returncode = run_pass(manual_cmd, "=== Fetching real subtitles ===")
         if returncode is None:
             return "stopped", 1, 0
+        if returncode == "timeout":
+            return "error", 1, 0
 
         # Pass 2: auto-generated captions, only in the chosen fallback
         # language(s) - YouTube exposes ~100 auto-translated language
@@ -233,6 +259,8 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
         )
         if auto_returncode is None:
             return "stopped", 1, 0
+        if auto_returncode == "timeout":
+            return "error", 1, 0
 
         log("=== Converting to plain text ===")
         converted = convert_vtt_files(OUTPUT_DIR)

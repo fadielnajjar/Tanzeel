@@ -4,12 +4,15 @@ saved to disk so a queue survives the app being stopped or quit."""
 
 import json
 import os
+import threading
 import time
 import uuid
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(APP_DIR, "state")
 QUEUE_STATE_PATH = os.path.join(STATE_DIR, "queue.json")
+
+_save_lock = threading.Lock()
 
 
 def new_queue_item(url):
@@ -42,10 +45,11 @@ def load_queue(state_path):
 
 def save_queue(state_path, queue):
     os.makedirs(os.path.dirname(state_path), exist_ok=True)
-    tmp_path = state_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(queue, f, indent=2)
-    os.replace(tmp_path, state_path)
+    tmp_path = f"{state_path}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    with _save_lock:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(queue, f, indent=2)
+        os.replace(tmp_path, state_path)
 
 
 def has_unfinished(queue):

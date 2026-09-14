@@ -24,24 +24,51 @@ class TestIsOnline(unittest.TestCase):
         ):
             self.assertFalse(subtitle_engine.is_online())
 
+    def test_online_when_first_host_fails_but_second_succeeds(self):
+        calls = []
+
+        def fake_create_connection(addr, timeout=None):
+            calls.append(addr)
+            if addr[0] == "8.8.8.8":
+                raise OSError("blocked")
+            mock_sock = unittest.mock.Mock()
+            return mock_sock
+
+        with patch(
+            "subtitle_engine.socket.create_connection",
+            side_effect=fake_create_connection,
+        ):
+            self.assertTrue(subtitle_engine.is_online())
+        self.assertEqual(calls, [("8.8.8.8", 53), ("1.1.1.1", 53)])
+
 
 class TestArchivePaths(unittest.TestCase):
     def test_same_url_gives_same_paths(self):
-        a1, b1 = subtitle_engine._archive_paths("https://example.com/p1")
-        a2, b2 = subtitle_engine._archive_paths("https://example.com/p1")
+        a1, b1 = subtitle_engine._archive_paths("https://example.com/p1", "en")
+        a2, b2 = subtitle_engine._archive_paths("https://example.com/p1", "en")
         self.assertEqual(a1, a2)
         self.assertEqual(b1, b2)
 
     def test_different_urls_give_different_paths(self):
-        a1, _ = subtitle_engine._archive_paths("https://example.com/p1")
-        a2, _ = subtitle_engine._archive_paths("https://example.com/p2")
+        a1, _ = subtitle_engine._archive_paths("https://example.com/p1", "en")
+        a2, _ = subtitle_engine._archive_paths("https://example.com/p2", "en")
         self.assertNotEqual(a1, a2)
 
     def test_manual_and_auto_paths_differ(self):
-        manual, auto = subtitle_engine._archive_paths("https://example.com/p1")
+        manual, auto = subtitle_engine._archive_paths("https://example.com/p1", "en")
         self.assertNotEqual(manual, auto)
         self.assertTrue(manual.endswith("_manual.txt"))
-        self.assertTrue(auto.endswith("_auto.txt"))
+        self.assertTrue("_auto_" in auto)
+
+    def test_different_fallback_lang_gives_different_auto_path_same_manual(self):
+        manual_en, auto_en = subtitle_engine._archive_paths(
+            "https://example.com/p1", "en"
+        )
+        manual_ar, auto_ar = subtitle_engine._archive_paths(
+            "https://example.com/p1", "ar"
+        )
+        self.assertEqual(manual_en, manual_ar)
+        self.assertNotEqual(auto_en, auto_ar)
 
 
 class TestRunInterruptible(unittest.TestCase):
@@ -78,6 +105,9 @@ class TestRunInterruptible(unittest.TestCase):
         self.assertLess(elapsed, 5)
 
     def test_offline_terminates_process(self):
+        # Two consecutive False checks are required before the watchdog
+        # treats the connection as actually down (a single failed probe
+        # should not be enough - see test below).
         cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
         with patch("subtitle_engine.is_online", return_value=False):
             start = time.time()
@@ -89,6 +119,28 @@ class TestRunInterruptible(unittest.TestCase):
         self.assertEqual(status, "interrupted")
         self.assertEqual(result, "offline")
         self.assertLess(elapsed, 5)
+
+    def test_single_transient_offline_check_does_not_terminate(self):
+        # One False followed by True (and True forever after) should NOT
+        # trigger termination - the process should complete normally.
+        # Sleep briefly so the watchdog gets at least a couple of polls
+        # in before the process exits on its own.
+        cmd = [sys.executable, "-c", "import time; time.sleep(0.2)"]
+        results = iter([False, True])
+
+        def fake_is_online():
+            try:
+                return next(results)
+            except StopIteration:
+                return True
+
+        with patch("subtitle_engine.is_online", side_effect=fake_is_online):
+            status, result = subtitle_engine._run_interruptible(
+                cmd, lambda line: None, stop_event=None, poll_interval=0.05
+            )
+
+        self.assertEqual(status, "ok")
+        self.assertEqual(result, 0)
 
 
 class TestDownloadPlaylist(unittest.TestCase):
@@ -181,6 +233,29 @@ class TestDownloadPlaylist(unittest.TestCase):
 
         self.assertEqual(status, "done")
         self.assertGreaterEqual(attempts["count"], 3)  # pass 1 retried once, then pass 2
+
+    def test_max_offline_wait_gives_up_and_returns_error(self):
+        # run_fn always reports offline; is_online always False; the
+        # fake clock advances well past max_offline_wait on each check
+        # so the wait loop gives up quickly instead of hanging.
+        def fake_run(cmd, log, stop_event):
+            return "interrupted", "offline"
+
+        fake_clock = {"now": 0.0}
+
+        def fake_time():
+            fake_clock["now"] += 100
+            return fake_clock["now"]
+
+        with patch("subtitle_engine.is_online", return_value=False), \
+                patch("subtitle_engine.time.sleep", return_value=None), \
+                patch("subtitle_engine.time.time", side_effect=fake_time):
+            status, returncode, converted = subtitle_engine.download_playlist(
+                "https://example.com/p1", "en", lambda line: None,
+                run_fn=fake_run, max_offline_wait=10,
+            )
+
+        self.assertEqual((status, returncode, converted), ("error", 1, 0))
 
     def test_exception_in_pipeline_returns_error(self):
         def fake_run(cmd, log, stop_event):

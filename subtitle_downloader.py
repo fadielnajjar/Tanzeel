@@ -31,6 +31,7 @@ LANGUAGES = [
     ("Chinese", "zh-Hans"),
 ]
 LANG_CODE_BY_NAME = dict(LANGUAGES)
+CODE_TO_LANG_NAME = {code: name for name, code in LANGUAGES}
 
 
 class App:
@@ -43,6 +44,7 @@ class App:
         self.queue = load_queue(QUEUE_STATE_PATH)
         self.stop_event = threading.Event()
         self.running = False
+        self.queue_thread = None
 
         pad = {"padx": 12, "pady": 6}
 
@@ -60,7 +62,10 @@ class App:
         lang_frame = tk.Frame(root)
         lang_frame.pack(fill="x", padx=12)
         tk.Label(lang_frame, text="Auto-caption fallback language:").pack(side="left")
-        self.lang_var = tk.StringVar(value="English")
+        saved_lang_code = self.queue.get("fallback_lang", "en")
+        self.lang_var = tk.StringVar(
+            value=CODE_TO_LANG_NAME.get(saved_lang_code, "English")
+        )
         self.lang_combo = ttk.Combobox(
             lang_frame,
             textvariable=self.lang_var,
@@ -128,6 +133,7 @@ class App:
     def refresh_buttons(self):
         self.start_btn.configure(state="disabled" if self.running else "normal")
         self.stop_btn.configure(state="normal" if self.running else "disabled")
+        self.add_btn.configure(state="disabled" if self.running else "normal")
         can_resume = (
             not self.running and self.queue.get("queue_status") == "stopped"
         )
@@ -176,8 +182,8 @@ class App:
         self.status_var.set("Downloading subtitles...")
         self.refresh_buttons()
 
-        thread = threading.Thread(target=self.run_queue_thread, daemon=True)
-        thread.start()
+        self.queue_thread = threading.Thread(target=self.run_queue_thread, daemon=True)
+        self.queue_thread.start()
 
     def stop_queue(self):
         self.stop_event.set()
@@ -190,8 +196,10 @@ class App:
         def on_item_update(item):
             self.root.after(0, self.handle_item_update, dict(item))
 
-        run_queue(self.queue, log, self.stop_event, on_item_update, QUEUE_STATE_PATH)
-        self.root.after(0, self.on_queue_finished)
+        try:
+            run_queue(self.queue, log, self.stop_event, on_item_update, QUEUE_STATE_PATH)
+        finally:
+            self.root.after(0, self.on_queue_finished)
 
     def handle_item_update(self, item):
         if self.queue_tree.exists(item["id"]):
@@ -208,6 +216,13 @@ class App:
                 f"Done. {done}/{len(self.queue['items'])} playlist(s) saved to {OUTPUT_DIR}"
             )
         self.refresh_buttons()
+
+    def on_close(self):
+        if self.running:
+            self.stop_event.set()
+            if self.queue_thread is not None:
+                self.queue_thread.join(timeout=3)
+        self.root.destroy()
 
     def maybe_prompt_resume(self):
         if not has_unfinished(self.queue):
@@ -228,6 +243,7 @@ class App:
 if __name__ == "__main__":
     root = tk.Tk()
     app = App(root)
+    root.protocol("WM_DELETE_WINDOW", app.on_close)
 
     def _activate_and_redraw():
         # Launching from a .command/Terminal script often leaves the Tk
