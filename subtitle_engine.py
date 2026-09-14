@@ -8,6 +8,8 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
+import time
 
 from queue_state import STATE_DIR
 
@@ -106,7 +108,11 @@ def convert_vtt_files(root_folder):
     return converted
 
 
-def _run_one(cmd, log):
+def _run_interruptible(cmd, log, stop_event, poll_interval=2):
+    """Run cmd, streaming its output to log(line). While it runs, a
+    background check terminates it early if stop_event gets set or
+    connectivity drops. Returns ("ok", returncode) on a normal exit, or
+    ("interrupted", reason) with reason "stopped" or "offline"."""
     process = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -114,9 +120,37 @@ def _run_one(cmd, log):
         text=True,
         bufsize=1,
     )
+    interrupted = {"reason": None}
+
+    def watchdog():
+        while process.poll() is None:
+            if stop_event is not None and stop_event.is_set():
+                interrupted["reason"] = "stopped"
+                process.terminate()
+                return
+            if not is_online():
+                interrupted["reason"] = "offline"
+                process.terminate()
+                return
+            time.sleep(poll_interval)
+
+    watcher = threading.Thread(target=watchdog, daemon=True)
+    watcher.start()
+
     for line in process.stdout:
         log(line.rstrip())
-    return process.wait()
+
+    try:
+        returncode = process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        returncode = process.wait()
+
+    watcher.join(timeout=1)
+
+    if interrupted["reason"]:
+        return "interrupted", interrupted["reason"]
+    return "ok", returncode
 
 
 def download_playlist(url, fallback_langs, log):
