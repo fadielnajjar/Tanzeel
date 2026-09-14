@@ -140,6 +140,8 @@ def _run_interruptible(cmd, log, stop_event, poll_interval=2):
     for line in process.stdout:
         log(line.rstrip())
 
+    process.stdout.close()
+
     try:
         returncode = process.wait(timeout=5)
     except subprocess.TimeoutExpired:
