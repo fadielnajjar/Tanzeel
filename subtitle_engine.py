@@ -2,12 +2,16 @@
 """Shared playlist-subtitle download/convert logic, used by both the
 desktop GUI app and the Chrome-extension native messaging host."""
 
+import hashlib
 import os
 import re
 import shutil
 import socket
 import subprocess
 
+from queue_state import STATE_DIR
+
+ARCHIVE_DIR = os.path.join(STATE_DIR, "archives")
 OUTPUT_DIR = os.path.expanduser("~/Downloads/Subtitles")
 YT_DLP_FALLBACK = os.path.expanduser("~/.local/bin/yt-dlp")
 
@@ -31,6 +35,17 @@ def is_online(timeout=3):
         return True
     except OSError:
         return False
+
+
+def _archive_paths(url):
+    """Per-URL --download-archive file paths, one for each pass, so a
+    resumed run can skip videos it already fully processed - even ones
+    that turned out to have no subtitles at all."""
+    key = hashlib.md5(url.encode("utf-8")).hexdigest()
+    os.makedirs(ARCHIVE_DIR, exist_ok=True)
+    manual = os.path.join(ARCHIVE_DIR, f"{key}_manual.txt")
+    auto = os.path.join(ARCHIVE_DIR, f"{key}_auto.txt")
+    return manual, auto
 
 
 def vtt_to_text(vtt_path):
