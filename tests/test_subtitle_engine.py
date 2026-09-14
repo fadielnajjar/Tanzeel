@@ -132,6 +132,22 @@ class TestDownloadPlaylist(unittest.TestCase):
         self.assertIn("--download-archive", calls[0])
         self.assertIn("--download-archive", calls[1])
 
+    def test_both_passes_include_force_write_archive(self):
+        calls = []
+
+        def fake_run(cmd, log, stop_event):
+            calls.append(cmd)
+            return "ok", 0
+
+        with patch("subtitle_engine.convert_vtt_files", return_value=3):
+            status, returncode, converted = subtitle_engine.download_playlist(
+                "https://example.com/p1", "en", lambda line: None, run_fn=fake_run
+            )
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--force-write-archive", calls[0])
+        self.assertIn("--force-write-archive", calls[1])
+
     def test_stop_during_first_pass_returns_stopped(self):
         def fake_run(cmd, log, stop_event):
             return "interrupted", "stopped"
