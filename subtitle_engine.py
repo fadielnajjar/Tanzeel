@@ -155,18 +155,44 @@ def _run_interruptible(cmd, log, stop_event, poll_interval=2):
     return "ok", returncode
 
 
-def download_playlist(url, fallback_langs, log):
+def download_playlist(url, fallback_langs, log, stop_event=None,
+                       run_fn=_run_interruptible):
     """Run the full pipeline for one playlist/video URL: real subtitles
     first, auto-caption fallback second, then convert everything to
     plain text. `log(line)` is called for each line of progress output.
-    Returns (returncode, converted_count)."""
+
+    Uses a per-URL --download-archive file for each pass, so calling
+    this again with the same url safely resumes: already-processed
+    videos are skipped automatically, nothing is missed or redone.
+
+    Returns (status, returncode, converted_count) where status is one
+    of "done", "stopped" (stop_event was set, or a stop arrived while
+    waiting to reconnect), or "error" (yt-dlp isn't installed)."""
     yt_dlp = find_yt_dlp()
     if not yt_dlp:
         log("Error: yt-dlp not found. Install it with: brew install yt-dlp")
-        return 1, 0
+        return "error", 1, 0
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     out_template = os.path.join(OUTPUT_DIR, "%(playlist_title)s/%(title)s.%(ext)s")
+    manual_archive, auto_archive = _archive_paths(url)
+
+    def run_pass(cmd, description):
+        log(description)
+        while True:
+            status, result = run_fn(cmd, log, stop_event)
+            if status == "ok":
+                return result
+            if result == "stopped":
+                return None
+            log("=== Connection lost - waiting to reconnect... ===")
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    return None
+                if is_online():
+                    log("=== Back online, resuming... ===")
+                    break
+                time.sleep(5)
 
     # Pass 1: real subtitles in every language actually uploaded.
     # "all" is safe here since manual-subtitle counts per video are small.
@@ -175,36 +201,38 @@ def download_playlist(url, fallback_langs, log):
         "--sub-langs", "all",
         "--write-subs",
         "--skip-download",
+        "--download-archive", manual_archive,
         "-o", out_template,
         url,
     ]
-    try:
-        log("=== Fetching real subtitles ===")
-        returncode = _run_one(manual_cmd, log)
+    returncode = run_pass(manual_cmd, "=== Fetching real subtitles ===")
+    if returncode is None:
+        return "stopped", 1, 0
 
-        # Pass 2: auto-generated captions, only in the chosen fallback
-        # language(s) - YouTube exposes ~100 auto-translated language
-        # options for every video, and requesting "all" of them gets
-        # rate-limited instantly. Videos that already got a real
-        # subtitle in pass 1 are left untouched (yt-dlp won't overwrite
-        # an existing file).
-        log(f"=== Fetching auto-generated captions as fallback ({fallback_langs}) ===")
-        auto_cmd = [
-            yt_dlp,
-            "--sub-langs", fallback_langs,
-            "--write-auto-subs",
-            "--skip-download",
-            "-o", out_template,
-            url,
-        ]
-        auto_returncode = _run_one(auto_cmd, log)
-        returncode = returncode or auto_returncode
+    # Pass 2: auto-generated captions, only in the chosen fallback
+    # language(s) - YouTube exposes ~100 auto-translated language
+    # options for every video, and requesting "all" of them gets
+    # rate-limited instantly. Videos that already got a real subtitle
+    # in pass 1 are left untouched (yt-dlp won't overwrite an existing
+    # file).
+    auto_cmd = [
+        yt_dlp,
+        "--sub-langs", fallback_langs,
+        "--write-auto-subs",
+        "--skip-download",
+        "--download-archive", auto_archive,
+        "-o", out_template,
+        url,
+    ]
+    auto_returncode = run_pass(
+        auto_cmd,
+        f"=== Fetching auto-generated captions as fallback ({fallback_langs}) ===",
+    )
+    if auto_returncode is None:
+        return "stopped", 1, 0
 
-        log("=== Converting to plain text ===")
-        converted = convert_vtt_files(OUTPUT_DIR)
-        log(f"Converted {converted} file(s) to plain .txt")
-    except Exception as exc:
-        log(f"Error: {exc}")
-        return 1, 0
+    log("=== Converting to plain text ===")
+    converted = convert_vtt_files(OUTPUT_DIR)
+    log(f"Converted {converted} file(s) to plain .txt")
 
-    return returncode, converted
+    return "done", (returncode or auto_returncode), converted

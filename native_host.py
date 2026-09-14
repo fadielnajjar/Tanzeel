@@ -41,7 +41,7 @@ def handle_download(message):
         except (BrokenPipeError, OSError):
             pass  # extension went away; let the download keep running
 
-    returncode, converted = download_playlist(url, fallback_langs, log)
+    _status, returncode, converted = download_playlist(url, fallback_langs, log)
 
     try:
         send_message(

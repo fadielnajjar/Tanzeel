@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -88,6 +89,82 @@ class TestRunInterruptible(unittest.TestCase):
         self.assertEqual(status, "interrupted")
         self.assertEqual(result, "offline")
         self.assertLess(elapsed, 5)
+
+
+class TestDownloadPlaylist(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.output_patch = patch("subtitle_engine.OUTPUT_DIR", self.tmp.name)
+        self.output_patch.start()
+        self.addCleanup(self.output_patch.stop)
+        self.yt_dlp_patch = patch(
+            "subtitle_engine.find_yt_dlp", return_value="/usr/bin/yt-dlp"
+        )
+        self.yt_dlp_patch.start()
+        self.addCleanup(self.yt_dlp_patch.stop)
+
+    def test_missing_yt_dlp_returns_error(self):
+        with patch("subtitle_engine.find_yt_dlp", return_value=None):
+            status, returncode, converted = subtitle_engine.download_playlist(
+                "https://example.com/p1", "en", lambda line: None
+            )
+        self.assertEqual(status, "error")
+        self.assertEqual(returncode, 1)
+        self.assertEqual(converted, 0)
+
+    def test_both_passes_ok_returns_done(self):
+        calls = []
+
+        def fake_run(cmd, log, stop_event):
+            calls.append(cmd)
+            return "ok", 0
+
+        with patch("subtitle_engine.convert_vtt_files", return_value=3):
+            status, returncode, converted = subtitle_engine.download_playlist(
+                "https://example.com/p1", "en", lambda line: None, run_fn=fake_run
+            )
+
+        self.assertEqual(status, "done")
+        self.assertEqual(returncode, 0)
+        self.assertEqual(converted, 3)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--download-archive", calls[0])
+        self.assertIn("--download-archive", calls[1])
+
+    def test_stop_during_first_pass_returns_stopped(self):
+        def fake_run(cmd, log, stop_event):
+            return "interrupted", "stopped"
+
+        status, returncode, converted = subtitle_engine.download_playlist(
+            "https://example.com/p1", "en", lambda line: None, run_fn=fake_run
+        )
+
+        self.assertEqual(status, "stopped")
+
+    def test_offline_then_reconnect_retries_same_pass(self):
+        attempts = {"count": 0}
+
+        def fake_run(cmd, log, stop_event):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return "interrupted", "offline"
+            return "ok", 0
+
+        online_sequence = [False, True]
+
+        def fake_is_online():
+            return online_sequence.pop(0) if online_sequence else True
+
+        with patch("subtitle_engine.is_online", side_effect=fake_is_online), \
+                patch("subtitle_engine.time.sleep", return_value=None), \
+                patch("subtitle_engine.convert_vtt_files", return_value=0):
+            status, returncode, converted = subtitle_engine.download_playlist(
+                "https://example.com/p1", "en", lambda line: None, run_fn=fake_run
+            )
+
+        self.assertEqual(status, "done")
+        self.assertGreaterEqual(attempts["count"], 3)  # pass 1 retried once, then pass 2
 
 
 if __name__ == "__main__":
