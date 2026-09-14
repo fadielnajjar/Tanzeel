@@ -166,6 +166,19 @@ class TestDownloadPlaylist(unittest.TestCase):
         self.assertEqual(status, "done")
         self.assertGreaterEqual(attempts["count"], 3)  # pass 1 retried once, then pass 2
 
+    def test_exception_in_pipeline_returns_error(self):
+        def fake_run(cmd, log, stop_event):
+            return "ok", 0
+
+        with patch("subtitle_engine.convert_vtt_files", side_effect=RuntimeError("boom")):
+            status, returncode, converted = subtitle_engine.download_playlist(
+                "https://example.com/p1", "en", lambda line: None, run_fn=fake_run
+            )
+
+        self.assertEqual(status, "error")
+        self.assertEqual(returncode, 1)
+        self.assertEqual(converted, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
