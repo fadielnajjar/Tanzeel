@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "ui/index.html"
+        ],
+        "createdAt": "2026-11-29T18:46:53.855Z",
+        "reason": "Claude triage: the only looping translate is the indeterminate download progress bar (shown while no percentage is known) - functional activity indicator, no scrolling content"
+      }
+    ]
+  }
+}

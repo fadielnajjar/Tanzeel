@@ -9,7 +9,8 @@ import time
 import uuid
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-STATE_DIR = os.path.join(APP_DIR, "state")
+# The installed app points this outside its bundle, which gets replaced on rebuild.
+STATE_DIR = os.environ.get("TANZEEL_STATE_DIR") or os.path.join(APP_DIR, "state")
 QUEUE_STATE_PATH = os.path.join(STATE_DIR, "queue.json")
 
 _save_lock = threading.Lock()
