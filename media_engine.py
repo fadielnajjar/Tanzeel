@@ -14,6 +14,11 @@ BROWSERS = ("chrome", "safari", "firefox", "brave", "edge")
 CONTAINERS = ("mp4", "mkv")
 AUDIO_FORMATS = ("mp3", "m4a")
 YOUTUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com")
+SUBTITLE_WRITTEN_RE = re.compile(
+    r"(?:Writing video subtitles to: (?P<path>.+)"
+    r"|Video subtitle .+ is already present"
+    r"|has already been recorded in the archive)")
+PLAYLIST_ITEM_RE = re.compile(r"Downloading item (\d+) of (\d+)")
 
 # yt-dlp errors that signing in (browser cookies) can plausibly fix.
 LOGIN_RE = re.compile(
@@ -56,6 +61,14 @@ def base_cmd():
     return cmd
 
 
+def _mix_args(url):
+    """"Mix" playlists are endless; the pasted video is what was meant."""
+    query = parse_qs(urlparse(url).query)
+    if "v" in query and query.get("list", [""])[0].startswith("RD"):
+        return ["--no-playlist"]
+    return []
+
+
 def _last_error(text):
     errors = [l for l in text.splitlines() if l.startswith("ERROR")]
     if errors:
@@ -74,12 +87,7 @@ def _dump(url, browser=None, always_cookies=False, run=subprocess.run):
             capture_output=True, text=True, timeout=180,
         )
 
-    parsed = urlparse(url)
-    query = parse_qs(parsed.query)
-    extra = []
-    # "Mix" playlists are endless; the pasted video is what was meant.
-    if "v" in query and query.get("list", [""])[0].startswith("RD"):
-        extra.append("--no-playlist")
+    extra = _mix_args(url)
     if always_cookies:
         extra += cookie_args(browser)
 
@@ -308,33 +316,51 @@ def run_job(item, dest, browser, stop_event, on_progress,
             run_fn=subtitle_engine._run_interruptible):
     """Download one queue item into dest. Returns a dict with status
     ("done" | "stopped" | "error"), error, path and note."""
+    kind = item["type"]
     folder = os.path.join(dest, item["folder"]) if item["folder"] else dest
-    if item["type"] == "subs":
+    if kind == "subs":
         folder = os.path.join(dest, "Subtitles", item["folder"] or "")
+    elif kind == "transcript":
+        # Whole links, saved per playlist where the original app put them.
+        folder = subtitle_engine.OUTPUT_DIR
     result = {"status": "error", "error": None, "path": folder, "note": None}
+    subtitles = {"converted": 0, "seen": False}
 
     def attempt(extra):
         errors = []
 
         def log(line):
             progress = parse_progress(line)
+            written = SUBTITLE_WRITTEN_RE.search(line)
+            position = kind == "transcript" and PLAYLIST_ITEM_RE.search(line)
+            if written:
+                subtitles["seen"] = True
+                if kind == "transcript" and written["path"]:
+                    result["path"] = os.path.dirname(written["path"])
             if progress:
                 on_progress(progress)
+            elif position:
+                number, total = int(position[1]), int(position[2])
+                on_progress({"percent": (number - 1) * 100 / total,
+                             "item": number, "total": total})
             elif line.startswith("@F "):
                 result["path"] = line[3:]
             elif line.startswith(("ERROR", "Error:")):
                 errors.append(line)
 
-        if item["type"] == "subs":
-            picked = (["-I", str(item["playlist_item"])]
-                      if item["playlist_item"] else ["--no-playlist"])
+        if kind in ("subs", "transcript"):
+            if kind == "transcript":
+                picked, output_dir = _mix_args(item["url"]), None
+            else:
+                picked = (["-I", str(item["playlist_item"])]
+                          if item["playlist_item"] else ["--no-playlist"])
+                output_dir = folder
             status, code, converted = subtitle_engine.download_playlist(
                 item["url"], item["sub_lang"], log, stop_event, run_fn=run_fn,
-                output_dir=folder,
+                output_dir=output_dir,
                 extra_args=[*base_cmd()[1:], *picked, *extra],
             )
-            if status == "done" and code == 0 and not converted:
-                result["note"] = "no_subtitles"
+            subtitles["converted"] += converted
             return (None if status == "stopped" else
                     1 if status == "error" else code), errors
 
@@ -353,6 +379,9 @@ def run_job(item, dest, browser, stop_event, on_progress,
         result["status"] = "stopped"
     elif code == 0:
         result["status"] = "done"
+        if kind in ("subs", "transcript") and not subtitles["converted"]:
+            result["note"] = ("nothing_new" if subtitles["seen"]
+                              else "no_subtitles")
     else:
         result["error"] = _last_error("\n".join(errors))
     return result
