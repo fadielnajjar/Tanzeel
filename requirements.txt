@@ -1,0 +1,2 @@
+pywebview
+yt-dlp[default,curl-cffi]

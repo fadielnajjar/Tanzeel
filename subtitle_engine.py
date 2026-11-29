@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Shared playlist-subtitle download/convert logic, used by both the
-desktop GUI app and the Chrome-extension native messaging host."""
+"""Subtitle download/convert logic, plus the interruptible yt-dlp runner
+shared with media_engine."""
 
 import hashlib
 import os
@@ -170,8 +170,39 @@ def _run_interruptible(cmd, log, stop_event, poll_interval=2):
     return "ok", returncode
 
 
+def run_resumable(cmd, log, stop_event=None, run_fn=_run_interruptible,
+                  max_offline_wait=None):
+    """Run cmd, restarting it whenever connectivity drops and returns.
+    Returns the exit code, None if stopped, or "timeout" if
+    max_offline_wait seconds passed without a connection."""
+    while True:
+        status, result = run_fn(cmd, log, stop_event)
+        if status == "ok":
+            return result
+        if result == "stopped":
+            return None
+        log("=== Connection lost - waiting to reconnect... ===")
+        offline_since = time.time()
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return None
+            if is_online():
+                log("=== Back online, resuming... ===")
+                break
+            if max_offline_wait is not None and (
+                time.time() - offline_since
+            ) > max_offline_wait:
+                log(
+                    "=== Gave up waiting for connectivity after "
+                    f"{max_offline_wait}s ==="
+                )
+                return "timeout"
+            time.sleep(5)
+
+
 def download_playlist(url, fallback_langs, log, stop_event=None,
-                       run_fn=_run_interruptible, max_offline_wait=None):
+                       run_fn=_run_interruptible, max_offline_wait=None,
+                       output_dir=None, extra_args=()):
     """Run the full pipeline for one playlist/video URL: real subtitles
     first, auto-caption fallback second, then convert everything to
     plain text. `log(line)` is called for each line of progress output.
@@ -189,35 +220,25 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
         return "error", 1, 0
 
     try:
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
-        out_template = os.path.join(OUTPUT_DIR, "%(playlist_title)s/%(title)s.%(ext)s")
-        manual_archive, auto_archive = _archive_paths(url, fallback_langs)
+        target = output_dir or OUTPUT_DIR
+        os.makedirs(target, exist_ok=True)
+        if output_dir:
+            # One explicitly requested item: save straight into output_dir
+            # and always fetch, so no download archive.
+            location = ["-P", output_dir, "-o", "%(title).150B.%(ext)s"]
+            manual_extra = auto_extra = location
+        else:
+            location = ["-o", os.path.join(
+                OUTPUT_DIR, "%(playlist_title)s/%(title)s.%(ext)s")]
+            manual_archive, auto_archive = _archive_paths(url, fallback_langs)
+            manual_extra = ["--force-write-archive",
+                            "--download-archive", manual_archive, *location]
+            auto_extra = ["--force-write-archive",
+                          "--download-archive", auto_archive, *location]
 
         def run_pass(cmd, description):
             log(description)
-            while True:
-                status, result = run_fn(cmd, log, stop_event)
-                if status == "ok":
-                    return result
-                if result == "stopped":
-                    return None
-                log("=== Connection lost - waiting to reconnect... ===")
-                offline_since = time.time()
-                while True:
-                    if stop_event is not None and stop_event.is_set():
-                        return None
-                    if is_online():
-                        log("=== Back online, resuming... ===")
-                        break
-                    if max_offline_wait is not None and (
-                        time.time() - offline_since
-                    ) > max_offline_wait:
-                        log(
-                            "=== Gave up waiting for connectivity after "
-                            f"{max_offline_wait}s ==="
-                        )
-                        return "timeout"
-                    time.sleep(5)
+            return run_resumable(cmd, log, stop_event, run_fn, max_offline_wait)
 
         # Pass 1: real subtitles in every language actually uploaded.
         # "all" is safe here since manual-subtitle counts per video are small.
@@ -226,9 +247,9 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
             "--sub-langs", "all",
             "--write-subs",
             "--skip-download",
-            "--force-write-archive",
-            "--download-archive", manual_archive,
-            "-o", out_template,
+            *manual_extra,
+            *extra_args,
+            "--",
             url,
         ]
         returncode = run_pass(manual_cmd, "=== Fetching real subtitles ===")
@@ -248,9 +269,9 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
             "--sub-langs", fallback_langs,
             "--write-auto-subs",
             "--skip-download",
-            "--force-write-archive",
-            "--download-archive", auto_archive,
-            "-o", out_template,
+            *auto_extra,
+            *extra_args,
+            "--",
             url,
         ]
         auto_returncode = run_pass(
@@ -263,7 +284,7 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
             return "error", 1, 0
 
         log("=== Converting to plain text ===")
-        converted = convert_vtt_files(OUTPUT_DIR)
+        converted = convert_vtt_files(target)
         log(f"Converted {converted} file(s) to plain .txt")
 
         return "done", (returncode or auto_returncode), converted
