@@ -35,6 +35,7 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   button.quiet { background: transparent; border-color: transparent; color: var(--muted); padding: 5px 9px; }
   button.quiet:hover:not(:disabled) { color: var(--ink); background: var(--sunk); }
+  textarea { font: inherit; color: inherit; width: 100%; resize: vertical; min-height: 150px; background: var(--sunk); border: 1px solid var(--line); border-radius: 12px; padding: 12px; direction: ltr; text-align: left; }
   input[type="text"], select { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; }
   input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); flex: none; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -124,6 +125,7 @@
     <span data-t="appName"></span>
   </div>
   <button data-page="new" aria-current="page"><span data-t="navNew"></span></button>
+  <button data-page="transcript"><span data-t="navTranscript"></span></button>
   <button data-page="queue"><span data-t="navQueue"></span><span class="badge" id="badge" hidden></span></button>
   <button data-page="library"><span data-t="navLibrary"></span></button>
   <button data-page="settings"><span data-t="navSettings"></span></button>
@@ -138,6 +140,23 @@
       <button class="primary" id="analyze" data-t="analyze"></button>
     </form>
     <div id="result" aria-live="polite"></div>
+  </section>
+
+  <section class="page" id="page-transcript" hidden>
+    <h1 data-t="navTranscript"></h1>
+    <form class="card page" id="transcriptForm">
+      <label for="tLinks"><b data-t="tLinks"></b></label>
+      <textarea id="tLinks" spellcheck="false" placeholder="https://www.youtube.com/playlist?list=…"></textarea>
+      <div class="row">
+        <label for="tLang" data-t="subLang"></label>
+        <select id="tLang"></select>
+        <span class="grow"></span>
+        <button type="button" class="quiet" id="tPaste" data-t="paste"></button>
+        <button class="primary" data-t="tDownload"></button>
+      </div>
+      <div class="muted" data-t="tHelp"></div>
+      <div class="row"><span class="muted" data-t="folder"></span><span class="data muted">~/Downloads/Subtitles</span></div>
+    </form>
   </section>
 
   <section class="page" id="page-queue" hidden>
@@ -190,7 +209,10 @@
 "use strict";
 const TEXT = {
   ar: {
-    appName: "تنزيل", navNew: "تحميل جديد", navQueue: "التحميلات", navLibrary: "مكتبتي", navSettings: "الإعدادات",
+    appName: "تنزيل", navTranscript: "الترانسكريبت", tLinks: "لينكات البلاي ليست أو الفيديوهات (كل لينك في سطر)", tDownload: "تحميل الترانسكريبت",
+    tHelp: "الترجمة المرفوعة الأول، ولو مفيش فالترجمة التلقائية باللغة المختارة. كل بلاي ليست بتتحفظ في مجلد باسمها.",
+    nothingNew: "مفيش ملفات جديدة، اتحمّل قبل كده.", itemOf: (n, all) => `فيديو ${n} من ${all}`,
+    navNew: "تحميل جديد", navQueue: "التحميلات", navLibrary: "مكتبتي", navSettings: "الإعدادات",
     newTitle: "الصق لينك واختار الجودة", linkLabel: "لينك الفيديو أو البلاي ليست", paste: "لصق", analyze: "اعرض الجودات",
     hint: "يوتيوب، تيك توك، فيسبوك، تويتر، إنستجرام ومواقع تانية كتير.", looking: "بجيب الجودات المتاحة…",
     badLink: "ده مش لينك. لازم يبدأ بـ http أو https.", failed: "مقدرتش أقرأ اللينك",
@@ -212,7 +234,10 @@ const TEXT = {
     updated: "المحرك متحدّث", busy: "استنى لما التحميلات تخلص أو وقفها.", timeout: "الموقع اتأخر في الرد. جرّب تاني."
   },
   en: {
-    appName: "Tanzeel", navNew: "New download", navQueue: "Downloads", navLibrary: "My library", navSettings: "Settings",
+    appName: "Tanzeel", navTranscript: "Transcripts", tLinks: "Playlist or video links (one per line)", tDownload: "Download transcripts",
+    tHelp: "Uploaded subtitles come first; if there are none, auto captions in the chosen language are used. Each playlist gets its own folder.",
+    nothingNew: "Nothing new: already downloaded.", itemOf: (n, all) => `Video ${n} of ${all}`,
+    navNew: "New download", navQueue: "Downloads", navLibrary: "My library", navSettings: "Settings",
     newTitle: "Paste a link, pick a quality", linkLabel: "Video or playlist link", paste: "Paste", analyze: "Show qualities",
     hint: "YouTube, TikTok, Facebook, X, Instagram and many more sites.", looking: "Getting the available qualities…",
     badLink: "That isn't a link. It should start with http or https.", failed: "Couldn't read that link",
@@ -310,6 +335,7 @@ function applySettings() {
   $("theme").value = theme; $("lang").value = lang;
   if (document.activeElement !== $("channel")) $("channel").value = channel || "";
   $("browser").value = browser || "";
+  $("tLang").value = state.settings.sub_lang;
   $("cookieWarning").hidden = !browser;
 }
 async function setSetting(changes) {
@@ -458,7 +484,8 @@ async function enqueue(items) {
 const rows = new Map();
 function queueRow(item) {
   const kind = item.type === "video" ? `${t("video")} · ${resName(item.quality)} · ${item.container.toUpperCase()}`
-    : item.type === "audio" ? `${t("audio")} · ${item.audio_format.toUpperCase()}` : `${t("subs")} · ${SUB_LANGS[item.sub_lang]}`;
+    : item.type === "audio" ? `${t("audio")} · ${item.audio_format.toUpperCase()}`
+    : `${t(item.type === "transcript" ? "navTranscript" : "subs")} · ${SUB_LANGS[item.sub_lang]}`;
   const parts = {
     state: el("span", { className: `state ${item.status}`, textContent: t(item.status) }),
     detail: el("span", { className: "data muted" }),
@@ -473,7 +500,7 @@ function queueRow(item) {
       parts.bar,
       el("div", { className: "row" }, parts.state, parts.detail),
       item.error && el("div", { className: "data", style: "color:var(--bad)", textContent: item.error }),
-      item.note === "no_subtitles" && el("div", { className: "muted", textContent: t("noSubs") }),
+      item.note && el("div", { className: "muted", textContent: t(item.note === "nothing_new" ? "nothingNew" : "noSubs") }),
       el("div", { className: "row" },
         item.status === "done" && act("reveal", api.reveal),
         item.status === "error" && act("retry", api.retry),
@@ -498,7 +525,7 @@ function renderQueue(rebuild) {
       const known = typeof p.percent === "number" && p.percent < 100;
       row.bar.classList.toggle("unknown", !known);
       row.fill.style.transform = known ? `scaleX(${p.percent / 100})` : "";
-      row.detail.textContent = known
+      row.detail.textContent = p.total ? TEXT[state.settings.lang].itemOf(p.item, p.total) : known
         ? [`${p.percent.toFixed(0)}%`, p.speed && `${bytes(p.speed)}/s`, p.eta != null && `${clock(p.eta)} ${t("left")}`].filter(Boolean).join("  ·  ")
         : t("processing");
     }
@@ -553,6 +580,23 @@ $("lang").onchange = e => setSetting({ lang: e.target.value });
 $("channel").onchange = e => setSetting({ channel: e.target.value.trim() });
 $("browser").onchange = e => setSetting({ browser: e.target.value });
 $("loadLibrary").onclick = loadLibrary;
+for (const [code, name] of Object.entries(SUB_LANGS)) $("tLang").append(el("option", { value: code, textContent: name }));
+$("tLang").onchange = e => setSetting({ sub_lang: e.target.value });
+$("tPaste").onclick = async () => {
+  const text = await api.paste(), box = $("tLinks");
+  if (text) box.value = [box.value.trim(), text].filter(Boolean).join("\n") + "\n";
+};
+$("transcriptForm").onsubmit = async e => {
+  e.preventDefault();
+  const lines = [...new Set($("tLinks").value.split(/\s+/).filter(Boolean))];
+  const links = lines.filter(line => /^https?:\/\//i.test(line));
+  if (!links.length) return toast(t("badLink"));
+  const count = await api.add(links.map(url => ({ url, title: url, type: "transcript", sub_lang: $("tLang").value })));
+  // Anything that isn't a link stays in the box to be fixed.
+  $("tLinks").value = lines.filter(line => !links.includes(line)).join("\n");
+  toast(TEXT[state.settings.lang].added(count));
+  show("queue"); poll();
+};
 $("choose").onclick = async () => { state.settings.dest = await api.choose_folder(); applySettings(); };
 $("update").onclick = async () => {
   const button = $("update");

@@ -165,6 +165,45 @@ class TestDownload(unittest.TestCase):
         self.assertNotIn("--download-archive", commands[0])
         self.assertEqual(commands[0][-2], "--")
 
+    def _transcript(self, lines, converted=0, **changes):
+        calls = []
+
+        def fake_download(url, lang, log, stop_event, **kwargs):
+            calls.append(kwargs)
+            for line in lines:
+                log(line)
+            return "done", 0, converted
+
+        progress = []
+        with patch("subtitle_engine.download_playlist", side_effect=fake_download):
+            result = media_engine.run_job(
+                item(**{"type": "transcript", **changes}), self.tmp.name, None,
+                threading.Event(), progress.append)
+        return result, calls, progress
+
+    def test_transcript_takes_whole_playlist_into_original_folder(self):
+        result, calls, progress = self._transcript([
+            "[download] Downloading item 3 of 4",
+            "[info] Writing video subtitles to: /s/My list/a.en.vtt",
+        ], converted=1)
+        self.assertIsNone(calls[0]["output_dir"])
+        self.assertNotIn("--no-playlist", calls[0]["extra_args"])
+        self.assertEqual(progress, [{"percent": 50, "item": 3, "total": 4}])
+        self.assertEqual((result["path"], result["note"]), ("/s/My list", None))
+
+    def test_mix_link_stays_one_video(self):
+        _, calls, _ = self._transcript(
+            [], url="https://www.youtube.com/watch?v=a&list=RDa")
+        self.assertIn("--no-playlist", calls[0]["extra_args"])
+
+    def test_existing_transcript_is_not_reported_as_missing(self):
+        for line in ("[info] Writing video subtitles to: /s/a.en.vtt",
+                     "[download] A has already been recorded in the archive"):
+            self.assertEqual(self._transcript([line])[0]["note"], "nothing_new", line)
+        self.assertEqual(self._transcript(
+            ["[info] There are no subtitles for the requested languages"]
+        )[0]["note"], "no_subtitles")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -229,7 +229,8 @@ def download_playlist(url, fallback_langs, log, stop_event=None,
             manual_extra = auto_extra = location
         else:
             location = ["-o", os.path.join(
-                OUTPUT_DIR, "%(playlist_title)s/%(title)s.%(ext)s")]
+                # A single video has no playlist, so no subfolder for it.
+                OUTPUT_DIR, "%(playlist_title|)s/%(title)s.%(ext)s")]
             manual_archive, auto_archive = _archive_paths(url, fallback_langs)
             manual_extra = ["--force-write-archive",
                             "--download-archive", manual_archive, *location]

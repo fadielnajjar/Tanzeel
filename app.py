@@ -55,7 +55,8 @@ def clean_item(raw, sub_lang):
     item.update(
         title=str(raw.get("title") or url)[:300],
         thumbnail=thumbnail if media_engine.valid_url(thumbnail) else None,
-        type=kind if kind in ("video", "audio", "subs") else "video",
+        type=kind if kind in ("video", "audio", "subs", "transcript")
+        else "video",
         quality=quality if type(quality) is int and quality > 0 else None,
         container=raw.get("container")
         if raw.get("container") in media_engine.CONTAINERS else "mp4",
