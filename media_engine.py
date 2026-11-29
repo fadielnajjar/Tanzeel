@@ -287,10 +287,16 @@ def download_cmd(item, folder):
         name = "%(title).120B [%(id).40B]%(resolution& {}|)s.%(ext)s"
     which = (["-I", str(item["playlist_item"])] if item["playlist_item"]
              else ["--no-playlist"])
+    if item.get("by_playlist"):
+        # A link added without looking inside may be a whole playlist: give it
+        # its own folder. The template is absolute so that an empty playlist
+        # name (a single video) cannot turn it into a path from "/".
+        name = os.path.join(folder.replace("%", "%%"), "%(playlist_title|)s", name)
     return [
         *base_cmd(), *options, *which,
         "--newline", "--progress",
         "--progress-template", "download:@P %(progress)j",
+        "--print", "before_dl:@M %(.{title,playlist_title,thumbnail,playlist_index,n_entries})j",
         "--print", "after_move:@F %(filepath)s", "--no-simulate",
         "-P", folder, "-o", name,
         "--", item["url"],
@@ -312,10 +318,32 @@ def parse_progress(line):
             "eta": data.get("eta")}
 
 
+def parse_meta(line):
+    """Read the "@M" line printed before each video. Returns (meta, position):
+    what to call the item, and where it is within a playlist."""
+    try:
+        data = json.loads(line[3:])
+    except ValueError:
+        return None, {}
+    thumbnail = data.get("thumbnail")
+    meta = {"title": data.get("playlist_title") or data.get("title"),
+            "thumbnail": thumbnail if valid_url(thumbnail) else None}
+    total = data.get("n_entries") or 0
+    position = ({"item": data.get("playlist_index"), "total": total}
+                if total > 1 else {})
+    return meta, position
+
+
+def _inside(path, folder):
+    return os.path.realpath(path).startswith(
+        os.path.join(os.path.realpath(folder), ""))
+
+
 def run_job(item, dest, browser, stop_event, on_progress,
             run_fn=subtitle_engine._run_interruptible):
     """Download one queue item into dest. Returns a dict with status
-    ("done" | "stopped" | "error"), error, path and note."""
+    ("done" | "stopped" | "error"), error, path, note and the video or audio
+    files that were saved."""
     kind = item["type"]
     folder = os.path.join(dest, item["folder"]) if item["folder"] else dest
     if kind == "subs":
@@ -323,8 +351,10 @@ def run_job(item, dest, browser, stop_event, on_progress,
     elif kind == "transcript":
         # Whole links, saved per playlist where the original app put them.
         folder = subtitle_engine.OUTPUT_DIR
-    result = {"status": "error", "error": None, "path": folder, "note": None}
+    result = {"status": "error", "error": None, "path": folder, "note": None,
+              "files": []}
     subtitles = {"converted": 0, "seen": False}
+    position = {}
 
     def attempt(extra):
         errors = []
@@ -332,19 +362,31 @@ def run_job(item, dest, browser, stop_event, on_progress,
         def log(line):
             progress = parse_progress(line)
             written = SUBTITLE_WRITTEN_RE.search(line)
-            position = kind == "transcript" and PLAYLIST_ITEM_RE.search(line)
+            counter = kind == "transcript" and PLAYLIST_ITEM_RE.search(line)
             if written:
                 subtitles["seen"] = True
                 if kind == "transcript" and written["path"]:
                     result["path"] = os.path.dirname(written["path"])
             if progress:
-                on_progress(progress)
-            elif position:
-                number, total = int(position[1]), int(position[2])
+                on_progress({**progress, **position})
+            elif counter:
+                number, total = int(counter[1]), int(counter[2])
                 on_progress({"percent": (number - 1) * 100 / total,
                              "item": number, "total": total})
+            elif line.startswith("@M "):
+                meta, where = parse_meta(line)
+                position.clear()
+                position.update(where)
+                if meta:
+                    on_progress({"meta": meta})
             elif line.startswith("@F "):
-                result["path"] = line[3:]
+                path = line[3:]
+                # These files can later be moved to the Trash, so only ones
+                # inside the download folder are remembered.
+                if _inside(path, dest):
+                    result["path"] = path
+                    if path not in result["files"]:
+                        result["files"].append(path)
             elif line.startswith(("ERROR", "Error:")):
                 errors.append(line)
 

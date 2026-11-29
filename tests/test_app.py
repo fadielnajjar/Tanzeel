@@ -74,6 +74,53 @@ class TestApi(unittest.TestCase):
             ("", "dark", "@me"))
         self.assertNotEqual(settings["dest"], "/")
 
+    def _downloads(self):
+        """An Api with a finished video (two files), audio and transcript."""
+        def run_job(item, dest, browser, stop, on_progress):
+            on_progress({"meta": {"title": "Real name", "thumbnail": None}})
+            names = ["a", "b"] if item["type"] == "video" else [item["type"]]
+            files = [os.path.join(self.tmp.name, n) for n in names]
+            for path in files:
+                open(path, "w").close()
+            return {"status": "done", "error": None, "note": None,
+                    "path": files[-1],
+                    "files": [] if item["type"] == "transcript" else files}
+
+        moved = []
+
+        def trash(path):
+            if path.endswith("audio"):
+                return False
+            moved.append(os.path.basename(path))
+            os.remove(path)
+            return True
+
+        api = app.Api(state_dir=self.tmp.name, run_job=run_job, trash=trash)
+        api.add([{"url": f"https://a.com/{kind}", "type": kind}
+                 for kind in ("video", "audio", "transcript")])
+        api._worker.join(5)
+        return api, moved
+
+    def test_bare_link_takes_the_real_title(self):
+        api, _ = self._downloads()
+        self.assertEqual(api.get_state()["items"][0]["title"], "Real name")
+
+    def test_trash_moves_media_and_keeps_what_it_could_not(self):
+        api, moved = self._downloads()
+        ids = [i["id"] for i in api.get_state()["items"]]
+        self.assertEqual(api.trash(ids), {"moved": 2, "failed": 1})
+        self.assertEqual(moved, ["a", "b"])
+        self.assertEqual([i["type"] for i in api.get_state()["items"]],
+                         ["audio", "transcript"])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "transcript")))
+
+    def test_remove_many_keeps_files(self):
+        api, moved = self._downloads()
+        api.remove([i["id"] for i in api.get_state()["items"]])
+        self.assertEqual(api.get_state()["items"], [])
+        self.assertEqual(moved, [])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "a")))
+
 
 if __name__ == "__main__":
     unittest.main()

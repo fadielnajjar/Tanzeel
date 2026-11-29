@@ -42,6 +42,15 @@ def notify(message):
     )
 
 
+def move_to_trash(path):
+    """Move one file to the macOS Trash (recoverable). True on success."""
+    from Foundation import NSURL, NSFileManager
+    moved, _, _ = NSFileManager.defaultManager(
+    ).trashItemAtURL_resultingItemURL_error_(
+        NSURL.fileURLWithPath_(path), None, None)
+    return bool(moved)
+
+
 def clean_item(raw, sub_lang):
     """Validate one item sent by the interface; None if unusable."""
     url = str(raw.get("url") or "").strip()
@@ -66,6 +75,8 @@ def clean_item(raw, sub_lang):
         if raw.get("sub_lang") in SUB_LANGS else sub_lang,
         folder=media_engine.safe_folder(raw.get("folder")),
         playlist_item=position if type(position) is int and position > 0 else None,
+        by_playlist=raw.get("by_playlist") is True,
+        files=[],
         progress=None,
         path=None,
         note=None,
@@ -77,10 +88,12 @@ class Api:
     """Every public method here is callable from the interface.
     Attributes start with "_" so pywebview does not expose them."""
 
-    def __init__(self, state_dir=queue_state.STATE_DIR, run_job=media_engine.run_job):
+    def __init__(self, state_dir=queue_state.STATE_DIR, run_job=media_engine.run_job,
+                 trash=move_to_trash):
         self._queue_path = os.path.join(state_dir, "app_queue.json")
         self._settings_path = os.path.join(state_dir, "settings.json")
         self._run_job = run_job
+        self._trash = trash
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._worker = None
@@ -166,12 +179,46 @@ class Api:
     def stop(self):
         self._stop.set()
 
-    def remove(self, item_id):
+    def remove(self, ids):
+        """Take one id or a list of ids off the list. Files stay on disk."""
+        ids = {ids} if isinstance(ids, str) else set(ids or [])
         with self._lock:
             self._queue["items"] = [
                 i for i in self._queue["items"]
-                if i["id"] != item_id or i["status"] == "running"]
+                if i["id"] not in ids or i["status"] == "running"]
             self._save()
+
+    def trash(self, ids):
+        """Move the video and audio files of these items to the Trash, then
+        take the items off the list. Subtitle items are left alone (their
+        folders are shared), as is anything whose file could not be moved.
+        Takes ids, not paths, so the interface cannot choose what to delete."""
+        ids = set(ids or [])
+        moved = failed = 0
+        gone = []
+        with self._lock:
+            for item in self._queue["items"]:
+                if (item["id"] not in ids or item["status"] == "running"
+                        or item["type"] not in ("video", "audio")):
+                    continue
+                # Items from before files were tracked only have "path".
+                paths = dict.fromkeys(
+                    [*item.get("files", []), item.get("path")])
+                left = []
+                for path in paths:
+                    if not path or not os.path.isfile(path):
+                        continue
+                    if self._trash(path):
+                        moved += 1
+                    else:
+                        failed += 1
+                        left.append(path)
+                if left:
+                    item.update(files=left, path=left[0])
+                else:
+                    gone.append(item["id"])
+            self.remove(gone)
+        return {"moved": moved, "failed": failed}
 
     def clear_done(self):
         with self._lock:
@@ -201,9 +248,15 @@ class Api:
                 self._save()
                 settings = dict(self._settings)
 
-            def on_progress(progress, item=item):
+            def on_progress(update, item=item):
                 with self._lock:
-                    item["progress"] = progress
+                    if "meta" not in update:
+                        item["progress"] = update
+                    elif item["title"] == item["url"]:
+                        # Added as a bare link: now we know what it is.
+                        meta = update["meta"]
+                        item["title"] = str(meta["title"] or item["url"])[:300]
+                        item["thumbnail"] = meta["thumbnail"]
 
             try:
                 result = self._run_job(
@@ -218,7 +271,10 @@ class Api:
                 item.update(
                     status="pending" if stopped else result["status"],
                     error=result["error"], path=result["path"],
-                    note=result["note"], progress=None)
+                    note=result["note"], progress=None,
+                    # A resumed download reports only some files again.
+                    files=list(dict.fromkeys(
+                        [*item.get("files", []), *result.get("files", [])])))
                 self._save()
                 finished += result["status"] == "done"
 

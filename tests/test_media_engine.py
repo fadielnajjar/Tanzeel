@@ -108,14 +108,14 @@ class TestDownload(unittest.TestCase):
     def test_progress_and_final_path(self):
         def run_fn(cmd, log, stop_event):
             log('@P {"downloaded_bytes": 50, "total_bytes": 200, "speed": 5, "eta": 3}')
-            log("@F /d/file.mp4")
+            log(f"@F {self.tmp.name}/file.mp4")
             return "ok", 0
 
         seen = []
         result = media_engine.run_job(
             item(), self.tmp.name, None, threading.Event(), seen.append, run_fn=run_fn)
         self.assertEqual(result["status"], "done")
-        self.assertEqual(result["path"], "/d/file.mp4")
+        self.assertEqual(result["path"], f"{self.tmp.name}/file.mp4")
         self.assertEqual(seen[0]["percent"], 25)
 
     def test_login_failure_retries_with_cookies_before_separator(self):
@@ -203,6 +203,31 @@ class TestDownload(unittest.TestCase):
         self.assertEqual(self._transcript(
             ["[info] There are no subtitles for the requested languages"]
         )[0]["note"], "no_subtitles")
+
+    def test_bare_links_get_a_playlist_folder_without_escaping(self):
+        command = media_engine.download_cmd(item(by_playlist=True), "/d/100%")
+        template = command[command.index("-o") + 1]
+        self.assertTrue(template.startswith("/d/100%%/%(playlist_title|)s/"))
+        plain = media_engine.download_cmd(item(), "/d")
+        self.assertNotIn("playlist_title", plain[plain.index("-o") + 1])
+
+    def test_records_files_inside_the_folder_and_names_the_item(self):
+        inside = os.path.join(self.tmp.name, "a.mp4")
+
+        def run_fn(cmd, log, stop_event):
+            log('@M {"title": "One", "playlist_title": "Set", "playlist_index": 2, "n_entries": 3}')
+            log('@P {"downloaded_bytes": 1, "total_bytes": 2}')
+            log(f"@F {inside}")
+            log("@F /etc/hosts")
+            log(f"@F {self.tmp.name}/../escape.mp4")
+            return "ok", 0
+
+        seen = []
+        result = media_engine.run_job(
+            item(), self.tmp.name, None, threading.Event(), seen.append, run_fn=run_fn)
+        self.assertEqual((result["files"], result["path"]), ([inside], inside))
+        self.assertEqual(seen[0]["meta"]["title"], "Set")
+        self.assertEqual((seen[1]["item"], seen[1]["total"], seen[1]["percent"]), (2, 3, 50))
 
 
 if __name__ == "__main__":

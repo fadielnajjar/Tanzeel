@@ -60,8 +60,12 @@
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .grow { flex: 1; min-width: 0; }
 
-  .linkbar { display: flex; gap: 8px; padding: 8px; border-radius: 18px; }
-  .linkbar input { flex: 1; min-width: 0; border: 0; background: transparent; font-size: 16px; direction: ltr; text-align: left; }
+  .linkbar { display: flex; gap: 8px; padding: 8px; border-radius: 18px; align-items: flex-start; }
+  .linkbar textarea { flex: 1; min-width: 0; min-height: 0; border: 0; background: transparent; font-size: 16px; resize: none; padding: 7px 6px; }
+  button.danger { color: var(--bad); }
+  button.danger:hover:not(:disabled) { border-color: var(--bad); }
+  dialog { margin: auto; max-width: 420px; color: var(--ink); }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
 
   .media { display: flex; gap: 16px; align-items: flex-start; }
   .thumb { width: 190px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; background: var(--sunk); flex: none; }
@@ -135,7 +139,8 @@
   <section class="page" id="page-new">
     <h1 data-t="newTitle"></h1>
     <form class="card linkbar" id="linkForm">
-      <input type="text" id="url" spellcheck="false" autocomplete="off" placeholder="https://…" data-t-label="linkLabel">
+      <textarea id="url" rows="1" spellcheck="false" autocomplete="off" data-t-label="linkLabel"></textarea>
+      <button type="button" class="quiet" id="clearLinks" data-t="clear" hidden></button>
       <button type="button" class="quiet" id="paste" data-t="paste"></button>
       <button class="primary" id="analyze" data-t="analyze"></button>
     </form>
@@ -166,6 +171,12 @@
       <button class="primary" id="resume" data-t="resume"></button>
       <button class="quiet" id="openFolder" data-t="openFolder"></button>
       <button class="quiet" id="clearDone" data-t="clearDone"></button>
+    </div>
+    <div class="row" id="bulk" hidden>
+      <label class="row"><input type="checkbox" id="selectAll"><span data-t="selectAll"></span></label>
+      <span class="grow"></span>
+      <button id="removeSelected"></button>
+      <button class="danger" id="trashSelected"></button>
     </div>
     <div class="empty card" id="queueEmpty" data-t="queueEmpty"></div>
     <div class="list" id="queue" style="gap:10px"></div>
@@ -203,12 +214,25 @@
     </div>
   </section>
 </main>
+<dialog class="card" id="confirm">
+  <form method="dialog" class="page">
+    <p id="confirmText"></p>
+    <div class="row"><span class="grow"></span><button value="no" data-t="cancel" autofocus></button><button value="yes" class="danger" data-t="trashYes"></button></div>
+  </form>
+</dialog>
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script>
 "use strict";
 const TEXT = {
   ar: {
+    clear: "مسح", urlHint: "الصق لينك أو أكتر (كل لينك في سطر)", links: n => `${n} لينك`,
+    batchHelp: "جودة واحدة للكل. لو مش موجودة في فيديو بينزل أقرب جودة ليها، والبلاي ليست بتنزل كلها في مجلد باسمها.",
+    downloadAll: n => `تحميل الكل (${n})`, badLines: n => `${n} سطر مش لينك، وهيفضل في الخانة.`,
+    removeSelected: n => `شيل من القايمة (${n})`, trashSelected: n => `انقل للمهملات (${n})`, cancel: "إلغاء", trashYes: "انقل للمهملات",
+    trashAsk: n => `تنقل ملفات ${n} تحميل لسلة المهملات؟ هيتشالوا من القايمة، وتقدر ترجّع الملفات من المهملات.`,
+    subsStay: " ملفات الترجمة المحددة هتفضل زي ما هي.", trashed: n => `اتنقل ${n} ملف للمهملات`,
+    trashFailed: n => `مقدرتش أنقل ${n} ملف، ولسه في القايمة.`, nothingToTrash: "المهملات للفيديو والصوت بس. ملفات الترجمة مش بتتمسح من هنا.",
     appName: "تنزيل", navTranscript: "الترانسكريبت", tLinks: "لينكات البلاي ليست أو الفيديوهات (كل لينك في سطر)", tDownload: "تحميل الترانسكريبت",
     tHelp: "الترجمة المرفوعة الأول، ولو مفيش فالترجمة التلقائية باللغة المختارة. كل بلاي ليست بتتحفظ في مجلد باسمها.",
     nothingNew: "مفيش ملفات جديدة، اتحمّل قبل كده.", itemOf: (n, all) => `فيديو ${n} من ${all}`,
@@ -234,6 +258,13 @@ const TEXT = {
     updated: "المحرك متحدّث", busy: "استنى لما التحميلات تخلص أو وقفها.", timeout: "الموقع اتأخر في الرد. جرّب تاني."
   },
   en: {
+    clear: "Clear", urlHint: "Paste one link or more (one per line)", links: n => `${n} links`,
+    batchHelp: "One quality for all. If a video lacks it, the closest one is used; a playlist downloads fully into its own folder.",
+    downloadAll: n => `Download all (${n})`, badLines: n => `${n} line(s) aren't links and stay in the box.`,
+    removeSelected: n => `Remove from list (${n})`, trashSelected: n => `Move to Trash (${n})`, cancel: "Cancel", trashYes: "Move to Trash",
+    trashAsk: n => `Move the files of ${n} download(s) to the Trash? They leave the list, and you can restore the files from the Trash.`,
+    subsStay: " Selected subtitle files are left alone.", trashed: n => `Moved ${n} file(s) to the Trash`,
+    trashFailed: n => `Couldn't move ${n} file(s); still in the list.`, nothingToTrash: "The Trash is for video and audio only. Subtitle files aren't deleted from here.",
     appName: "Tanzeel", navTranscript: "Transcripts", tLinks: "Playlist or video links (one per line)", tDownload: "Download transcripts",
     tHelp: "Uploaded subtitles come first; if there are none, auto captions in the chosen language are used. Each playlist gets its own folder.",
     nothingNew: "Nothing new: already downloaded.", itemOf: (n, all) => `Video ${n} of ${all}`,
@@ -331,6 +362,7 @@ function applySettings() {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
   for (const node of document.querySelectorAll("[data-t-label]")) node.setAttribute("aria-label", t(node.dataset.tLabel));
+  $("url").placeholder = t("urlHint");
   $("dest").textContent = dest || "";
   $("theme").value = theme; $("lang").value = lang;
   if (document.activeElement !== $("channel")) $("channel").value = channel || "";
@@ -344,9 +376,33 @@ async function setSetting(changes) {
 }
 
 /* ---------- new download ---------- */
+const splitLinks = text => {
+  const words = [...new Set(text.split(/\s+/).filter(Boolean))];
+  const links = words.filter(word => /^https?:\/\//i.test(word));
+  return { links, bad: words.filter(word => !links.includes(word)) };
+};
+function sizeLinkBox() {
+  const box = $("url");
+  box.rows = Math.min(8, Math.max(1, box.value.trim().split("\n").length));
+  $("clearLinks").hidden = !box.value;
+}
+function showBatch(links, bad) {
+  if (current?.kind !== "batch") choice.quality = null;
+  if (choice.type === "subs") choice.type = "video";
+  current = { kind: "batch", links, bad };
+  $("analyze").disabled = false;
+  renderResult();
+}
+/* One link is looked into; several are downloaded with one shared choice. */
+function handleLinks() {
+  const { links, bad } = splitLinks($("url").value);
+  if (links.length > 1) return showBatch(links, bad);
+  if (links.length || bad.length) analyze(links[0] || bad[0]);
+}
+
 async function analyze(url) {
   url = url.trim();
-  show("new"); $("url").value = url;
+  show("new"); $("url").value = url; sizeLinkBox();
   if (!/^https?:\/\//i.test(url)) { current = { error: t("badLink") }; $("analyze").disabled = false; return renderResult(); }
   const request = current = { loading: true }; renderResult(); $("analyze").disabled = true;
   const reply = await api.analyze(url);
@@ -366,11 +422,32 @@ function renderResult() {
   if (!current) return box.replaceChildren(el("p", { className: "muted", textContent: t("hint") }));
   if (current.loading) return box.replaceChildren(loading(t("looking")));
   if (current.error) return box.replaceChildren(problem(current.error, current.detail, current.help));
-  box.replaceChildren(current.kind === "playlist" ? playlistView() : videoView());
+  box.replaceChildren(current.kind === "playlist" ? playlistView() : current.kind === "batch" ? batchView() : videoView());
 }
 
-const typePicker = () => el("div", { className: "seg", role: "group" },
-  ...["video", "audio", "subs"].map(type => el("button", {
+const standardQuality = () => select(STANDARD.map(r => [String(r), resName(r)]),
+  String(STANDARD.includes(choice.quality) ? choice.quality : null),
+  v => choice.quality = v === "null" ? null : Number(v), t("forAll"));
+
+function batchView() {
+  const { links, bad } = current;
+  return el("div", { className: "card page" },
+    el("div", {}, el("h2", { textContent: TEXT[state.settings.lang].links(links.length) }),
+      el("div", { className: "muted", textContent: t("batchHelp") })),
+    el("div", {}, typePicker(["video", "audio"])),
+    el("div", { className: "row" },
+      el("div", { className: "grow row" },
+        choice.type === "video" && el("label", { className: "row" }, el("span", { textContent: t("forAll") }), standardQuality()),
+        formatControls()),
+      el("button", { className: "primary", textContent: TEXT[state.settings.lang].downloadAll(links.length),
+        onclick: () => enqueue(links.map(url => ({ url, title: url, quality: choice.quality, by_playlist: true }))) })),
+    bad.length ? el("div", { className: "notice", textContent: TEXT[state.settings.lang].badLines(bad.length) }) : null,
+    el("div", { className: "list" }, ...links.map(url => el("div", { className: "entry" },
+      el("span", { className: "data muted grow", dir: "ltr", textContent: url })))));
+}
+
+const typePicker = (types = ["video", "audio", "subs"]) => el("div", { className: "seg", role: "group" },
+  ...types.map(type => el("button", {
     type: "button", textContent: t(type), "aria-pressed": String(choice.type === type),
     onclick: () => { choice.type = type; renderResult(); }
   })));
@@ -459,8 +536,7 @@ function playlistView() {
   refresh();
   const all = on => { entries.forEach(e => e.on = on); renderResult(); };
   const forAll = choice.type !== "video" ? null : el("label", { className: "row" }, el("span", { textContent: t("forAll") }),
-    select(STANDARD.map(r => [String(r), resName(r)]), String(STANDARD.includes(choice.quality) ? choice.quality : null),
-      v => choice.quality = v === "null" ? null : Number(v), t("forAll")));
+    standardQuality());
   if (!STANDARD.includes(choice.quality)) choice.quality = null;
   return el("div", { className: "card page" },
     el("div", {}, el("h2", { className: "title", textContent: current.title }),
@@ -474,14 +550,46 @@ function playlistView() {
 }
 
 async function enqueue(items) {
+  const leftover = current?.kind === "batch" ? current.bad.join("\n") : "";
   const count = await api.add(items.map(item => ({ ...item, type: choice.type, container: choice.container,
     audio_format: choice.audio_format, sub_lang: state.settings.sub_lang })));
+  $("url").value = leftover; sizeLinkBox(); current = null; renderResult();
   toast(TEXT[state.settings.lang].added(count));
   show("queue"); poll();
 }
 
 /* ---------- queue ---------- */
+const selected = new Set();
+function renderBulk() {
+  const ids = new Set(state.items.filter(i => i.status !== "running").map(i => i.id));
+  for (const id of selected) if (!ids.has(id)) selected.delete(id);
+  for (const [id, row] of rows) row.check.checked = selected.has(id);
+  const n = selected.size, text = TEXT[state.settings.lang];
+  $("bulk").hidden = !state.items.length;
+  $("selectAll").checked = n > 0 && n === ids.size;
+  $("selectAll").indeterminate = n > 0 && n < ids.size;
+  $("selectAll").disabled = !ids.size;
+  $("removeSelected").textContent = text.removeSelected(n);
+  $("trashSelected").textContent = text.trashSelected(n);
+  $("removeSelected").disabled = $("trashSelected").disabled = !n;
+}
+function askTrash() {
+  const picked = state.items.filter(i => selected.has(i.id));
+  const media = picked.filter(i => i.type === "video" || i.type === "audio");
+  if (!media.length) return toast(t("nothingToTrash"));
+  const dialog = $("confirm"), text = TEXT[state.settings.lang];
+  $("confirmText").textContent = text.trashAsk(media.length) + (media.length < picked.length ? text.subsStay : "");
+  dialog.returnValue = "";   // so that pressing Escape never counts as "yes"
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "yes") return;
+    const reply = await api.trash(media.map(i => i.id));
+    toast(reply.failed ? text.trashFailed(reply.failed) : text.trashed(reply.moved));
+    poll();
+  };
+  dialog.showModal();
+}
 const rows = new Map();
+const rowKey = item => [item.status, item.error, item.note, item.title, item.thumbnail].join("|");
 function queueRow(item) {
   const kind = item.type === "video" ? `${t("video")} · ${resName(item.quality)} · ${item.container.toUpperCase()}`
     : item.type === "audio" ? `${t("audio")} · ${item.audio_format.toUpperCase()}`
@@ -493,7 +601,9 @@ function queueRow(item) {
   };
   parts.bar.append(parts.fill);
   const act = (key, fn) => el("button", { className: "quiet", textContent: t(key), onclick: async () => { await fn(item.id); poll(); } });
-  parts.node = el("div", { className: "card media" }, thumb(item.thumbnail, true),
+  parts.check = el("input", { type: "checkbox", disabled: item.status === "running", "aria-label": item.title,
+    onchange: e => { e.target.checked ? selected.add(item.id) : selected.delete(item.id); renderBulk(); } });
+  parts.node = el("div", { className: "card media" }, parts.check, thumb(item.thumbnail, true),
     el("div", { className: "grow" },
       el("div", { className: "title clamp", textContent: item.title }),
       el("div", { className: "muted", textContent: kind }),
@@ -505,7 +615,7 @@ function queueRow(item) {
         item.status === "done" && act("reveal", api.reveal),
         item.status === "error" && act("retry", api.retry),
         item.status !== "running" && act("remove", api.remove))));
-  parts.key = `${item.status}|${item.error}|${item.note}`;
+  parts.key = rowKey(item);
   return parts;
 }
 function renderQueue(rebuild) {
@@ -514,7 +624,7 @@ function renderQueue(rebuild) {
   for (const [id, row] of rows) if (!ids.has(id)) { row.node.remove(); rows.delete(id); }
   for (const item of state.items) {
     let row = rows.get(item.id);
-    if (!row || row.key !== `${item.status}|${item.error}|${item.note}`) {
+    if (!row || row.key !== rowKey(item)) {
       const fresh = queueRow(item);
       if (row) row.node.replaceWith(fresh.node); else $("queue").append(fresh.node);
       rows.set(item.id, row = fresh);
@@ -525,9 +635,12 @@ function renderQueue(rebuild) {
       const known = typeof p.percent === "number" && p.percent < 100;
       row.bar.classList.toggle("unknown", !known);
       row.fill.style.transform = known ? `scaleX(${p.percent / 100})` : "";
-      row.detail.textContent = p.total ? TEXT[state.settings.lang].itemOf(p.item, p.total) : known
-        ? [`${p.percent.toFixed(0)}%`, p.speed && `${bytes(p.speed)}/s`, p.eta != null && `${clock(p.eta)} ${t("left")}`].filter(Boolean).join("  ·  ")
-        : t("processing");
+      row.detail.textContent = [
+        p.total && TEXT[state.settings.lang].itemOf(p.item, p.total),
+        known && `${p.percent.toFixed(0)}%`,
+        known && p.speed && `${bytes(p.speed)}/s`,
+        known && p.eta != null && `${clock(p.eta)} ${t("left")}`,
+      ].filter(Boolean).join("  ·  ") || t("processing");
     }
   }
   const open = state.items.filter(i => i.status === "pending" || i.status === "running").length;
@@ -537,6 +650,7 @@ function renderQueue(rebuild) {
   $("stop").textContent = t(state.stopping ? "stopping" : "stop");
   $("resume").hidden = state.running || !state.items.some(i => i.status === "pending");
   $("clearDone").disabled = !state.items.some(i => i.status === "done");
+  renderBulk();
 }
 async function poll() {
   const next = await api.get_state();
@@ -569,8 +683,30 @@ function renderPlaylists() {
 
 /* ---------- wiring ---------- */
 for (const button of document.querySelectorAll("nav button")) button.onclick = () => show(button.dataset.page);
-$("linkForm").onsubmit = e => { e.preventDefault(); if ($("url").value.trim()) analyze($("url").value); };
-$("paste").onclick = async () => { const text = await api.paste(); if (text) analyze(text.split(/\s+/)[0]); };
+$("linkForm").onsubmit = e => { e.preventDefault(); handleLinks(); };
+$("url").onkeydown = e => {   // Enter submits, Shift+Enter starts a new line
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); handleLinks(); }
+};
+$("url").oninput = () => {
+  sizeLinkBox();
+  const { links, bad } = splitLinks($("url").value);
+  if (links.length > 1) showBatch(links, bad);
+  else if (current?.kind === "batch") { current = null; renderResult(); }
+};
+$("paste").onclick = async () => {   // each paste adds to what is already there
+  const text = await api.paste();
+  if (!text) return;
+  $("url").value = [$("url").value.trim(), text].filter(Boolean).join("\n");
+  sizeLinkBox(); handleLinks();
+};
+$("clearLinks").onclick = () => { $("url").value = ""; sizeLinkBox(); current = null; $("analyze").disabled = false; renderResult(); $("url").focus(); };
+$("selectAll").onchange = e => {
+  selected.clear();
+  if (e.target.checked) for (const item of state.items) if (item.status !== "running") selected.add(item.id);
+  renderBulk();
+};
+$("removeSelected").onclick = async () => { await api.remove([...selected]); selected.clear(); poll(); };
+$("trashSelected").onclick = askTrash;
 $("stop").onclick = async () => { await api.stop(); poll(); };
 $("resume").onclick = async () => { await api.start(); poll(); };
 $("openFolder").onclick = () => api.open_folder();
@@ -588,12 +724,11 @@ $("tPaste").onclick = async () => {
 };
 $("transcriptForm").onsubmit = async e => {
   e.preventDefault();
-  const lines = [...new Set($("tLinks").value.split(/\s+/).filter(Boolean))];
-  const links = lines.filter(line => /^https?:\/\//i.test(line));
+  const { links, bad } = splitLinks($("tLinks").value);
   if (!links.length) return toast(t("badLink"));
   const count = await api.add(links.map(url => ({ url, title: url, type: "transcript", sub_lang: $("tLang").value })));
   // Anything that isn't a link stays in the box to be fixed.
-  $("tLinks").value = lines.filter(line => !links.includes(line)).join("\n");
+  $("tLinks").value = bad.join("\n");
   toast(TEXT[state.settings.lang].added(count));
   show("queue"); poll();
 };
