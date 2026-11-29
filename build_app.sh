@@ -6,15 +6,22 @@ cd "$(dirname "$0")"
 SUPPORT="$HOME/Library/Application Support/Tanzeel"
 APP="$HOME/Applications/Tanzeel.app"
 ID="local.tanzeel.app"
+# Homebrew lives in /opt/homebrew on Apple Silicon and /usr/local on Intel.
 PYTHON=/opt/homebrew/bin/python3
+[ -x "$PYTHON" ] || PYTHON=/usr/local/bin/python3
 
 command -v ffmpeg >/dev/null || [ -x /opt/homebrew/bin/ffmpeg ] ||
+    [ -x /usr/local/bin/ffmpeg ] ||
     { echo "ffmpeg is missing. Install it with: brew install ffmpeg"; exit 1; }
 if [ -e "$APP" ] && ! grep -q "$ID" "$APP/Contents/Info.plist" 2>/dev/null; then
     echo "$APP exists and is not ours; not touching it."; exit 1
 fi
 
-[ -x "$SUPPORT/venv/bin/python" ] || "$PYTHON" -m venv "$SUPPORT/venv"
+if [ ! -x "$SUPPORT/venv/bin/python" ]; then
+    [ -x "$PYTHON" ] ||
+        { echo "Python is missing. Install it with: brew install python"; exit 1; }
+    "$PYTHON" -m venv "$SUPPORT/venv"
+fi
 "$SUPPORT/venv/bin/python" -m pip install -q -U -r requirements.txt
 
 rm -rf "$APP"
